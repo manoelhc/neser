@@ -279,10 +279,14 @@ impl Ppu {
                         let icon = y < 64 && matches!((pal, tile),
                             (1, 0xa0..=0xa4) | (7, 0xa8) | (3, 0x88..=0x89) |
                             (0, 0xa7 | 0xa9) | (2, 0x50..=0x5d | 0x8b | 0x8f));
-                        if high && icon {
+                        let inventory = sy & 256 != 0 && matches!(tile,
+                            0xf5 | 0xf9 | 0xfb | 0xfc | 0x150..=0x169);
+                        if high && (icon || inventory) {
                             let tx = if hf { 7 - (sx & 7) } else { sx & 7 };
                             let ty = if vf { 7 - (sy & 7) } else { sy & 7 };
-                            w.letter_cell.set(0x90000001 | (u32::from(tx)<<1) |
+                            w.letter_cell.set(0x90000001 | (u32::from(inventory)<<27) |
+                                (u32::from((sx & 8) != 0)<<23) | (u32::from((sy & 8) != 0)<<24) |
+                                (u32::from(tx)<<1) |
                                 (u32::from(ty)<<4) | (u32::from(tile)<<8) |
                                 (u32::from(hf)<<26) | (u32::from(vf)<<25));
                         }
