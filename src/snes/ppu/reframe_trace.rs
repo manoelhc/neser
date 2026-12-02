@@ -274,7 +274,8 @@ impl Ppu {
         }
         let full_brightness = self.inidisp & 0x8f == 0x0f;
         let per_pixel = self.reframe_work.as_ref().is_some_and(|w| w.per_pixel);
-        let allowed = matches!(self.bg_mode, 0 | 1)
+        let affine = self.bg_mode == 7 && self.reframe_work.as_ref().is_some_and(|w| w.routines);
+        let allowed = (matches!(self.bg_mode, 0 | 1) || affine)
             && !self.use_high_res_output
             && self.setini == 0
             && (per_pixel
@@ -285,7 +286,7 @@ impl Ppu {
                     && self.cgadsub == 0
                     && self.mosaic & 0x0f == 0
                     && full_brightness));
-        let obj = if allowed
+        let obj = if allowed && !affine
             && self.reframe_work.as_ref().is_some_and(|w| w.capture_obj)
             && matches!(source, PixelSource::Obj { .. })
         {

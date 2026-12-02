@@ -77,6 +77,17 @@ impl Ppu {
         let pixel_y = (origin_y + c * sx) >> 8;
         let out_of_bounds = (pixel_x | pixel_y) & !1023 != 0;
 
+        // Preserve the coordinates of this affine fetch for an opted-in host.
+        // Main and sub use the same Mode 7 sample. Windows and OBJ priority
+        // are resolved later, before the trace selects a winning BG pixel.
+        if let Some(w) = self.reframe_work.as_ref().filter(|w| w.routines) {
+            let geometric = (!out_of_bounds || screen_over < 2)
+                && (!self.mosaic_bg_enabled(0) || (self.mosaic_h_block_size() == 1 && self.mosaic_vcount == 0));
+            w.bg_word.set(if geometric {
+                1 | (((pixel_x as u32) & 1023) << 1) | (((pixel_y as u32) & 1023) << 11)
+            } else { 0 });
+        }
+
         let tile_x = (pixel_x >> 3) & 127;
         let tile_y = (pixel_y >> 3) & 127;
         let tile_word = (tile_y * 128 + tile_x) as usize;
