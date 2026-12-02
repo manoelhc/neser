@@ -462,11 +462,18 @@ impl Ppu {
         let tracing = self.reframe_work.as_ref().is_some_and(|w| w.capture_obj);
         let scenery = self.reframe_work.as_ref().is_some_and(|w| w.scenery);
         let per_pixel = self.reframe_work.as_ref().is_some_and(|w| w.per_pixel);
-        let flight=self.reframe_work.as_ref().is_some_and(|w|w.flight);
+        let flight = self.reframe_work.as_ref().is_some_and(|w| w.flight);
+        let country = self.reframe_work.as_ref().is_some_and(|w| w.country);
         let routines = self.reframe_work.as_ref().is_some_and(|w| w.routines);
         let full_scene = self.reframe_work.as_ref().is_some_and(|w| w.full_scene);
         self.set_reframe_trace(tracing, per_pixel, scenery);
-        if flight{self.set_flight_trace();}else if full_scene { self.enable_reframe_full_scene(routines); }
+        if country {
+            self.set_country_trace();
+        } else if flight {
+            self.set_flight_trace();
+        } else if full_scene {
+            self.enable_reframe_full_scene(routines);
+        }
         // The hires layout latch is NOT derivable from the restored registers, even
         // though the framebuffer it describes is transient: it never clears mid-frame,
         // so a state captured after a hires -> native switch has it set while the
@@ -519,6 +526,16 @@ mod tests {
         for _ in 0..(u32::from(DOTS_PER_SCANLINE) * MASTER_CYCLES_PER_DOT * lines) {
             ppu.tick();
         }
+    }
+
+    #[test]
+    fn loading_a_checkpoint_keeps_the_active_country_observer() {
+        let mut ppu = Ppu::new();
+        let state = ppu.capture_state();
+        ppu.set_country_trace();
+        ppu.restore_state(&state).expect("restore checkpoint");
+        let observer = ppu.reframe_work.as_ref().unwrap();
+        assert!(observer.country && observer.capture_obj && observer.full_scene);
     }
 
     #[test]

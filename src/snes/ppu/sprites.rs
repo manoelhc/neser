@@ -359,12 +359,15 @@ impl Ppu {
             .reframe_work
             .as_ref()
             .is_some_and(|work| work.capture_obj);
+        // Country consumes the winning OBJ metadata and supplies its own atlas.
+        // Only the profiles that reconstruct CHR art need the source bitplanes.
+        let capture_rows = capture && self.reframe_work.as_ref().is_some_and(|w| !w.country);
         if !forced_blank {
             for (sub, color) in colors.iter_mut().enumerate() {
                 let col = col_index * 8 + sub as i32;
                 let within_x = if hflip { width - 1 - col } else { col };
                 let mut planes = [0; 4];
-                let sample = capture && sub == 0;
+                let sample = capture_rows && sub == 0;
                 let (index, tile_word) = self.obj_tile_pixel(
                     base_tile,
                     within_x,
