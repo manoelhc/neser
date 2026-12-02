@@ -322,7 +322,8 @@ impl Ppu {
             };
             if work.routines && allowed && full_brightness && unclipped {
                 let letter = work.letter_cell.get();
-                if letter != 0 && (letter & (1<<30) == 0 || !matches!(source, PixelSource::Bg(2)) || matches!(cgram_color,0x3800|0x7fff)) {
+                if letter != 0 && (letter & (1<<28) == 0 || matches!(source, PixelSource::Bg(2)))
+                    && (letter & (1<<30) == 0 || !matches!(source, PixelSource::Bg(2)) || matches!(cgram_color,0x3800|0x7fff)) {
                     value = letter | (u32::from(matches!(source, PixelSource::Bg(2)) && cgram_color == 0x7fff)<<29);
                 }
             }

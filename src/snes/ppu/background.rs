@@ -274,6 +274,18 @@ impl Ppu {
                         let (tile, pal, high, hf, vf) = decode_bg_map_entry(e);
                         let hud = y < 48 && pal == 1 && matches!(tile,0xab|0xac|0x90..=0x99);
                         let text = pal == 6 && (0x180..=0x1fd).contains(&tile);
+                        // These HUD pictograms share the character bank with the lettering.
+                        // Report opaque BG3 winners only; the transparent corners expose the world.
+                        let icon = y < 64 && matches!((pal, tile),
+                            (1, 0xa0..=0xa4) | (7, 0xa8) | (3, 0x88..=0x89) |
+                            (0, 0xa7 | 0xa9) | (2, 0x50..=0x5d | 0x8b | 0x8f));
+                        if high && icon {
+                            let tx = if hf { 7 - (sx & 7) } else { sx & 7 };
+                            let ty = if vf { 7 - (sy & 7) } else { sy & 7 };
+                            w.letter_cell.set(0x90000001 | (u32::from(tx)<<1) |
+                                (u32::from(ty)<<4) | (u32::from(tile)<<8) |
+                                (u32::from(hf)<<26) | (u32::from(vf)<<25));
+                        }
                         if high && !hf && !vf && (hud || text) {
                             w.letter_cell.set(0x80000001 | (u32::from(text)<<30)
                                 | (u32::from(sx&7)<<1) | (u32::from(sy&7)<<4) | (u32::from(tile)<<8));
