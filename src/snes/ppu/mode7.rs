@@ -73,8 +73,10 @@ impl Ppu {
         let origin_y =
             ((c * clip_h) & !63) + ((d * clip_v) & !63) + ((d * sy) & !63) + (vcenter << 8);
 
-        let pixel_x = (origin_x + a * sx) >> 8;
-        let pixel_y = (origin_y + c * sx) >> 8;
+        let fixed_x = origin_x + a * sx;
+        let fixed_y = origin_y + c * sx;
+        let pixel_x = fixed_x >> 8;
+        let pixel_y = fixed_y >> 8;
         let out_of_bounds = (pixel_x | pixel_y) & !1023 != 0;
 
         // Preserve the coordinates of this affine fetch for an opted-in host.
@@ -85,6 +87,7 @@ impl Ppu {
                 && (!self.mosaic_bg_enabled(0) || (self.mosaic_h_block_size() == 1 && self.mosaic_vcount == 0));
             w.bg_word.set(if geometric {
                 1 | (((pixel_x as u32) & 1023) << 1) | (((pixel_y as u32) & 1023) << 11)
+                    | (((fixed_x as u32 >> 4) & 15) << 21) | (((fixed_y as u32 >> 4) & 15) << 25)
             } else { 0 });
         }
 
