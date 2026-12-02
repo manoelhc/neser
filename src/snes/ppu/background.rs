@@ -229,9 +229,9 @@ impl Ppu {
         self.resolve_screen_layers(target,x,y,false)
     }
     pub(super) fn resolve_screen_layers(&self,target:ScreenTarget,x:u16,y:u16,skip_bg1:bool)->ScreenPixel{
-        self.resolve_tiled_layers(target,x,y,skip_bg1,false)
+        self.resolve_tiled_layers(target,x,y,skip_bg1.then_some(0),false)
     }
-    pub(super) fn resolve_tiled_layers(&self,target:ScreenTarget,x:u16,y:u16,skip_bg1:bool,skip_obj:bool)->ScreenPixel{
+    pub(super) fn resolve_tiled_layers(&self,target:ScreenTarget,x:u16,y:u16,skip_bg:Option<usize>,skip_obj:bool)->ScreenPixel{
         // CGWSEL bit 1 clear means the color-math operand is the fixed color rather
         // than the sub screen; outside hires that makes an un-consumed sub resolve
         // equivalent to backdrop, so it is skipped. In hires output the sub screen is
@@ -247,7 +247,7 @@ impl Ppu {
         for &slot in self.layer_order().iter() {
             match slot {
                 Slot::Bg(bg, priority) => {
-                    if skip_bg1 && bg==0{continue;}
+                    if skip_bg == Some(bg) { continue; }
                     if self.screen_enable_mask(target) & (1 << bg) == 0 {
                         continue;
                     }

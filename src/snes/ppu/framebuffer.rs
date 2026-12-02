@@ -90,6 +90,9 @@ impl Ppu {
                     && sub.source != super::background::PixelSource::Backdrop;
                 self.capture_reframe_dot(x, y, main.source, main.color, unclipped,
                     transfer & 0x1ffff, uses_opaque_sub);
+                if self.reframe_work.as_ref().is_some_and(|w| w.letter_cell.get() & 0xc0000000 == 0xc0000000) {
+                    self.capture_dialogue_backing(x as u16, y as u16, main, sub, out);
+                }
                 out
             } else {
                 self.compose_pixels(x as u16, y as u16, main, sub)

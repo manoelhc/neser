@@ -181,7 +181,7 @@ impl Ppu {
                         ScreenTarget::Main,
                         x as u16,
                         y as u16,
-                        false,
+                        None,
                         true,
                     );
                     self.cgram_render_index.set(cursor);
@@ -253,6 +253,40 @@ impl Ppu {
                 transfer,
             });
         }
+    }
+
+    /// Dialogue records carry the already composed scene behind the replaceable
+    /// BG3 ink. Reuse the normal winner on transparent dots and resolve the
+    /// lower layers only where BG3 actually won on either screen.
+    pub(super) fn capture_dialogue_backing(
+        &mut self, x: u16, y: u16, main: super::background::ScreenPixel,
+        sub: super::background::ScreenPixel, displayed: u16,
+    ) {
+        use super::background::ScreenTarget;
+        let work = self.reframe_work.as_ref().unwrap();
+        let at = 2 * (usize::from(y) * SCREEN_WIDTH + usize::from(x));
+        if work.scene_words.get(at).is_none_or(|w| w & 0xc0000000 != 0xc0000000) {
+            return;
+        }
+        let backing = if main.source == PixelSource::Bg(2) || sub.source == PixelSource::Bg(2) {
+            let cursor = self.cgram_render_index.get();
+            let evidence = (work.bg_word.get(), work.scene_sub_safe.get());
+            let below = |screen: ScreenTarget, winner: super::background::ScreenPixel| {
+                if winner.source == PixelSource::Bg(2) {
+                    self.resolve_tiled_layers(screen, x, y, Some(2), false)
+                } else {
+                    winner
+                }
+            };
+            let color = self.compose_pixels(x, y, below(ScreenTarget::Main, main), below(ScreenTarget::Sub, sub));
+            self.cgram_render_index.set(cursor);
+            work.bg_word.set(evidence.0);
+            work.scene_sub_safe.set(evidence.1);
+            color
+        } else {
+            displayed
+        };
+        self.reframe_work.as_mut().unwrap().scene_words[at + 1] = u32::from(backing) << 17;
     }
 
     pub(super) fn capture_reframe_dot(
