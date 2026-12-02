@@ -226,6 +226,12 @@ impl Ppu {
     }
 
     pub(super) fn resolve_screen_pixel(&self, target: ScreenTarget, x: u16, y: u16) -> ScreenPixel {
+        self.resolve_screen_layers(target,x,y,false)
+    }
+    pub(super) fn resolve_screen_layers(&self,target:ScreenTarget,x:u16,y:u16,skip_bg1:bool)->ScreenPixel{
+        self.resolve_tiled_layers(target,x,y,skip_bg1,false)
+    }
+    pub(super) fn resolve_tiled_layers(&self,target:ScreenTarget,x:u16,y:u16,skip_bg1:bool,skip_obj:bool)->ScreenPixel{
         // CGWSEL bit 1 clear means the color-math operand is the fixed color rather
         // than the sub screen; outside hires that makes an un-consumed sub resolve
         // equivalent to backdrop, so it is skipped. In hires output the sub screen is
@@ -233,7 +239,7 @@ impl Ppu {
         // screen unconditionally).
         let sub_hidden =
             target == ScreenTarget::Sub && self.cgwsel & 0x02 == 0 && !self.hires_output_enabled();
-        let obj_pixel = if self.screen_enable_mask(target) & 0x10 == 0 || sub_hidden {
+        let obj_pixel = if skip_obj || self.screen_enable_mask(target) & 0x10 == 0 || sub_hidden {
             None
         } else {
             self.obj_pixel_at(x, y)
@@ -241,6 +247,7 @@ impl Ppu {
         for &slot in self.layer_order().iter() {
             match slot {
                 Slot::Bg(bg, priority) => {
+                    if skip_bg1 && bg==0{continue;}
                     if self.screen_enable_mask(target) & (1 << bg) == 0 {
                         continue;
                     }
@@ -254,9 +261,39 @@ impl Ppu {
                     // half-pixel (2x) and the main screen the odd one (2x+1).
                     let hires_half =
                         u16::from(self.true_hires_enabled() && target == ScreenTarget::Main);
-                    if let Some((color, pixel_priority)) = self.bg_pixel(bg, x, y, hires_half)
+                    // A high-priority BG3 cell was reached in the real main-screen
+                    // resolve. Transparent space inside a HUD glyph belongs to its
+                    // typesetter too. A higher winning layer never reaches this slot.
+                    if bg == 2 && priority && target == ScreenTarget::Main
+                        && self.bg_char_base[2] == 0x7000 && !self.bg_tile_size_16[2]
+                        && (!self.mosaic_bg_enabled(2) || (self.mosaic_h_block_size()==1 && self.mosaic_vblock_size==0 && self.mosaic_vcount==0))
+                        && let Some(w) = self.reframe_work.as_ref().filter(|w| w.routines)
+                    {
+                        let (sx, sy) = self.effective_offsets(2, x, y);
+                        let e = self.read_bg_map_entry(2, sx >> 3, sy >> 3);
+                        let (tile, pal, high, hf, vf) = decode_bg_map_entry(e);
+                        let hud = y < 48 && pal == 1 && matches!(tile,0xab|0xac|0x90..=0x99);
+                        let text = pal == 6 && (0x180..=0x1fd).contains(&tile);
+                        if high && !hf && !vf && (hud || text) {
+                            w.letter_cell.set(0x80000001 | (u32::from(text)<<30)
+                                | (u32::from(sx&7)<<1) | (u32::from(sy&7)<<4) | (u32::from(tile)<<8));
+                        }
+                    }
+                    let scenery = self
+                        .reframe_work
+                        .as_ref()
+                        .filter(|work| work.scenery && target == ScreenTarget::Main && bg < 2);
+                    if let Some((color, pixel_priority)) =
+                        self.bg_pixel(bg, x, y, hires_half, scenery.map(|work| &work.bg_word))
                         && pixel_priority == priority
                     {
+                        if target == ScreenTarget::Sub {
+                            if let Some(work) = &self.reframe_work {
+                                if work.scenery {
+                                    work.scene_sub_safe.set(bg < 2 && !pixel_priority);
+                                }
+                            }
+                        }
                         return ScreenPixel {
                             color,
                             source: PixelSource::Bg(bg),
@@ -306,6 +343,18 @@ impl Ppu {
         main: ScreenPixel,
         sub: ScreenPixel,
     ) -> u16 {
+        self.compose_pixels_with_gate(x, y, main, sub).0
+    }
+
+    /// Return the authoritative composed pixel and whether the native
+    /// operation left the main source unclipped, plus the exact resolved color transfer.
+    pub(super) fn compose_pixels_with_gate(
+        &self,
+        x: u16,
+        y: u16,
+        main: ScreenPixel,
+        sub: ScreenPixel,
+    ) -> (u16, bool, u32) {
         let (operand, fixed_color_fallback) = self.math_operand(sub);
         self.compose_half(x, y, main.color, main.source, operand, fixed_color_fallback)
     }
@@ -358,10 +407,11 @@ impl Ppu {
         gate_source: PixelSource,
         operand: u16,
         fixed_color_fallback: bool,
-    ) -> u16 {
+    ) -> (u16, bool, u32) {
         let mut color = color;
         let mut half = self.cgadsub & 0x40 != 0;
-        if self.force_main_black_at(x, y) {
+        let clipped = self.force_main_black_at(x, y);
+        if clipped {
             color = 0;
             // A blacked-out main pixel takes the operand at full strength.
             // ares applies this uniformly (`colorHalve && above.colorEnable`),
@@ -370,15 +420,25 @@ impl Ppu {
             half = false;
         }
         if !self.color_math_source_enabled(gate_source) {
-            return color;
+            return (color, !clipped, 0);
         }
         if !self.color_math_enabled_at(x, y) {
-            return color;
+            return (color, !clipped, 0);
         }
         if fixed_color_fallback {
             half = false;
         }
-        self.apply_color_math(color, operand, half)
+        // These bits are captured at the same dot and after the real half gate:
+        // low 15 = native BGR555 operand, bit 15 = subtract, bit 16 = effective half.
+        let transfer = u32::from(operand)
+            | (u32::from(self.cgadsub & 0x80 != 0) << 15)
+            | (u32::from(half) << 16)
+            | (1 << 17); // active even for an opaque black operand
+        (
+            self.apply_color_math(color, operand, half),
+            !clipped,
+            transfer,
+        )
     }
 
     /// Finalize the hires half-pixel pair at native `(x, y)` from the line buffers,
@@ -393,7 +453,9 @@ impl Ppu {
         // (Mesen2 ApplyColorMathToPixel's !ColorMathAddSubscreen branch is
         // unconditional); `math_operand_with` handles that for either half.
         let (main_operand, main_fallback) = self.math_operand(sub);
-        let odd = self.compose_half(x, y, main.color, main.source, main_operand, main_fallback);
+        let odd = self
+            .compose_half(x, y, main.color, main.source, main_operand, main_fallback)
+            .0;
         // Even/sub half: operand is the finalized main pixel one dot to the left
         // (black at x = 0), and the math gate follows the main pixel's source at
         // x - 1 (Mesen2 passes prevX for the sub half of the hires math loop).
@@ -423,7 +485,9 @@ impl Ppu {
         } else {
             sub.color
         };
-        let even = self.compose_half(x, y, sub_display, gate_source, even_operand, even_fallback);
+        let even = self
+            .compose_half(x, y, sub_display, gate_source, even_operand, even_fallback)
+            .0;
         (even, odd)
     }
 
@@ -688,7 +752,17 @@ impl Ppu {
     ///
     /// `hires_half` selects the half-pixel (0 = even/sub, 1 = odd/main) in true hires
     /// (modes 5/6), where BG1/BG2 fetch at doubled horizontal resolution; it is 0 otherwise.
-    fn bg_pixel(&self, bg: usize, x: u16, y: u16, hires_half: u16) -> Option<(u16, bool)> {
+    fn bg_pixel(
+        &self,
+        bg: usize,
+        x: u16,
+        y: u16,
+        hires_half: u16,
+        observe: Option<&std::cell::Cell<u32>>,
+    ) -> Option<(u16, bool)> {
+        if let Some(entry) = observe {
+            entry.set(0);
+        }
         let bpp = self.bg_bpp(bg);
         let size16 = self.bg_tile_size_16[bg];
 
@@ -712,6 +786,25 @@ impl Ppu {
 
         let entry = self.read_bg_map_entry(bg, scrolled_x >> cell_shift, scrolled_y >> cell_shift);
         let (char_num, palette, priority, hflip, vflip) = decode_bg_map_entry(entry);
+        if let Some(observe) = observe
+            && (!priority || self.reframe_work.as_ref().is_some_and(|w| w.full_scene))
+            && (!self.mosaic_bg_enabled(bg)
+                || (self.mosaic_h_block_size() == 1
+                    && self.mosaic_vblock_size == 0
+                    && self.mosaic_vcount == 0))
+        {
+            // Coordinates of the existing native sample, not another tile or palette fetch.
+            observe.set(
+                1 | (u32::from(scrolled_x & 1023) << 1)
+                    | (u32::from(scrolled_y & 1023) << 11)
+                    | ((bg as u32) << 21) | (u32::from(priority) << 22)
+                    | if self.reframe_work.as_ref().is_some_and(|w|w.routines) {
+                        let kind = match (char_num,palette) {
+                            (0xd0..=0xd7|0xe0..=0xe7,2)=>1, (0x90..=0x9f|0xb8..=0xbb,2)=>2, _=>0
+                        }; kind<<24
+                    } else {0},
+            );
+        }
 
         // Cell-relative coordinates (0..cell_size), with flip applied to the whole cell.
         let mut within_x = scrolled_x & cell_mask;
@@ -898,7 +991,7 @@ impl Ppu {
     /// Compute the effective BG pixel coordinates `(hoffset, voffset)` for layer `bg` at screen
     /// `(x, y)`, applying offset-per-tile (modes 2/4/6) where BG3 supplies per-column H/V offsets
     /// to BG1/BG2. Algorithm follows bsnes (non-hires; Mode 5/6 hi-res output is #2766).
-    fn effective_offsets(&self, bg: usize, x: u16, y: u16) -> (u16, u16) {
+    pub(super) fn effective_offsets(&self, bg: usize, x: u16, y: u16) -> (u16, u16) {
         let hscroll = self.bg_hofs[bg] & 0x03FF;
         let vscroll = self.bg_vscroll(bg, x) & 0x03FF;
         // Framebuffer row `y` shows display line `y + 1` (line 0 is never rendered), and the BG
@@ -958,7 +1051,7 @@ impl Ppu {
 
     /// Read a 16-bit BG map entry, resolving the tilemap size (BGnSC bits 0-1) and the SC0..SC3
     /// sub-screen layout. `entry_col`/`entry_row` are tile indices into the full (up to 64x64) map.
-    fn read_bg_map_entry(&self, bg: usize, entry_col: u16, entry_row: u16) -> u16 {
+    pub(super) fn read_bg_map_entry(&self, bg: usize, entry_col: u16, entry_row: u16) -> u16 {
         let size = self.bg_screen_size[bg];
         let (map_w, map_h): (u16, u16) = match size {
             0 => (32, 32),
@@ -996,6 +1089,19 @@ impl Ppu {
         fine_x: u8,
         fine_y: u8,
     ) -> u8 {
+        self.decode_tile_pixel_observed(char_base, char_num, bpp, fine_x, fine_y, |_, _| {})
+    }
+
+    /// Shares the actual decoder fetch with observers; it does not re-read the tile.
+    pub(super) fn decode_tile_pixel_observed(
+        &self,
+        char_base: u16,
+        char_num: u16,
+        bpp: u8,
+        fine_x: u8,
+        fine_y: u8,
+        mut observe: impl FnMut(u8, u8),
+    ) -> u8 {
         // Words per tile: 8 (2bpp), 16 (4bpp), 32 (8bpp).
         let words_per_tile = (bpp as u16) * 4;
         let tile_word = char_base.wrapping_add(char_num.wrapping_mul(words_per_tile));
@@ -1008,6 +1114,7 @@ impl Ppu {
             let pair = (plane / 2) as usize;
             let within = (plane % 2) as usize;
             let byte = self.vram[(row_base + pair * 16 + within) & (VRAM_SIZE - 1)];
+            observe(plane, byte);
             color |= ((byte >> bit) & 1) << plane;
         }
         color

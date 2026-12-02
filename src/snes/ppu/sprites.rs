@@ -141,6 +141,10 @@ impl Ppu {
     /// Returns `None` unless row `y` is the line currently presented by the OBJ pipeline (rows
     /// are fetched during the previous scanline and presented at the dot-0 buffer swap). The
     /// CGRAM color is resolved at query time so mid-scanline palette writes stay live.
+    pub(super) fn reframe_obj_provenance(&self, x: usize) -> super::ObjProvenance {
+        self.obj_pipeline.line.provenance[x]
+    }
+
     pub(super) fn obj_pixel_at(&self, x: u16, y: u16) -> Option<ObjPixel> {
         let pipeline = &self.obj_pipeline;
         if pipeline.presented_row != Some(y) {
@@ -280,7 +284,8 @@ impl Ppu {
         let index = sprite as usize;
         // Only the width matters here: V-flip mirrors within width-sized blocks, and the
         // height merely bounds `within_y`, which `obj_in_range` already guaranteed.
-        let width = self.obj_size(index).0 as i32;
+        let (width, height) = self.obj_size(index);
+        let width = i32::from(width);
         let base_x = self.obj_base_x(index);
         let col_count = width / 8;
 
@@ -349,11 +354,52 @@ impl Ppu {
 
         // Under forced blank the slot is consumed but VRAM is not read: nothing is drawn.
         let mut colors = [0u8; 8];
+        let mut provenance = [super::ObjProvenance::default(); 8];
+        let capture = self
+            .reframe_work
+            .as_ref()
+            .is_some_and(|work| work.capture_obj);
         if !forced_blank {
             for (sub, color) in colors.iter_mut().enumerate() {
                 let col = col_index * 8 + sub as i32;
                 let within_x = if hflip { width - 1 - col } else { col };
-                *color = self.obj_tile_pixel(base_tile, within_x, within_y);
+                let mut planes = [0; 4];
+                let sample = capture && sub == 0;
+                let (index, tile_word) = self.obj_tile_pixel(
+                    base_tile,
+                    within_x,
+                    within_y,
+                    sample.then_some(&mut planes),
+                );
+                if sample {
+                    self.capture_reframe_chr_row(super::ObjChrRow {
+                        screen_y: self.position.scanline,
+                        oam_index: sprite,
+                        tile_word,
+                        tile_y: (within_y & 7) as u8,
+                        palette,
+                        planes,
+                        source_x: (within_x & !7) as u8,
+                        source_y: within_y as u8,
+                        width: width as u8,
+                        height: height as u8,
+                        origin_x: base_x as i16,
+                        origin_y: y as u8,
+                        hflip,
+                        vflip,
+                    });
+                }
+                *color = index;
+                if capture {
+                    provenance[sub] = super::ObjProvenance {
+                        oam_index: sprite,
+                        tile_word,
+                        tile_x: (within_x & 7) as u8,
+                        tile_y: (within_y & 7) as u8,
+                        color_index: index,
+                        palette,
+                    };
+                }
             }
         }
 
@@ -366,6 +412,7 @@ impl Ppu {
         pipeline.slivers[pipeline.sliver_count as usize] = ObjSliver {
             x: (base_x + col_index * 8) as i16,
             colors,
+            provenance,
             palette,
             priority,
         };
@@ -398,6 +445,9 @@ impl Ppu {
                 pipeline.line.palette[x] = sliver.palette;
                 pipeline.line.priority[x] = sliver.priority;
                 pipeline.line.present[x] = true;
+                if self.reframe_work.is_some() {
+                    pipeline.line.provenance[x] = sliver.provenance[sub];
+                }
             }
         }
         pipeline.presented_row = Some(row);
@@ -406,7 +456,13 @@ impl Ppu {
     /// Decode an OBJ pixel color index (0-15) at sprite-relative `(within_x, within_y)`, applying
     /// non-carrying large-tile composition (right wraps the low nibble, down wraps the high nibble)
     /// and the OBSEL name base/gap addressing.
-    fn obj_tile_pixel(&self, base_tile: u16, within_x: i32, within_y: i32) -> u8 {
+    fn obj_tile_pixel(
+        &self,
+        base_tile: u16,
+        within_x: i32,
+        within_y: i32,
+        sample: Option<&mut [u8; 4]>,
+    ) -> (u8, u16) {
         // Both coordinates are non-negative by construction (the 8-bit row mask and the
         // H-flip mirror keep them so), which is what makes the truncating `/ 8` below agree
         // with the flooring `& 7`.
@@ -427,7 +483,14 @@ impl Ppu {
         }
         let fine_x = (within_x & 7) as u8;
         let fine_y = (within_y & 7) as u8;
-        self.decode_tile_pixel(word_addr, 0, 4, fine_x, fine_y)
+        let index = if let Some(sample) = sample {
+            self.decode_tile_pixel_observed(word_addr, 0, 4, fine_x, fine_y, |plane, value| {
+                sample[plane as usize] = value;
+            })
+        } else {
+            self.decode_tile_pixel(word_addr, 0, 4, fine_x, fine_y)
+        };
+        (index, word_addr & 0x7fff)
     }
 }
 
@@ -464,6 +527,7 @@ struct ObjSliver {
     x: i16,
     /// Decoded color indices (0-15) in screen order (H-flip already applied).
     colors: [u8; 8],
+    provenance: [super::ObjProvenance; 8],
     /// OBJ palette number (0-7).
     palette: u8,
     /// OBJ priority level (0-3, OAM attr bits 5-4).
@@ -482,6 +546,7 @@ pub(super) struct ObjLine {
     priority: [u8; super::SCREEN_WIDTH],
     /// Whether an opaque OBJ pixel was written at this x.
     present: [bool; super::SCREEN_WIDTH],
+    pub(super) provenance: [super::ObjProvenance; super::SCREEN_WIDTH],
 }
 
 impl Default for ObjLine {
@@ -491,6 +556,7 @@ impl Default for ObjLine {
             palette: [0; super::SCREEN_WIDTH],
             priority: [0; super::SCREEN_WIDTH],
             present: [false; super::SCREEN_WIDTH],
+            provenance: [super::ObjProvenance::default(); super::SCREEN_WIDTH],
         }
     }
 }

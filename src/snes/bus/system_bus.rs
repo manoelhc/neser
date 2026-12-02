@@ -949,6 +949,16 @@ impl SnesSystemBus {
     }
 
     fn start_dma_transfer(&mut self, mdmaen: u8) {
+        // This profile uses single-channel sequential word transfers. Sample the
+        // register pair before GDMA advances it, then verify completion below.
+        let flight_dma = if mdmaen.is_power_of_two() && self.gsu.as_mut().is_some_and(|g| g.get_mut().flight_enabled()) {
+            let base = 0x4300 + 16 * mdmaen.trailing_zeros() as u16;
+            let reg = |i| self.dma.read_register(base + i).unwrap();
+            (reg(0) == 1 && reg(1) == 0x18 && reg(4) == 0x70).then(|| {
+                (base, 0x700000 | u32::from(u16::from_le_bytes([reg(2),reg(3)])),
+                 self.ppu.borrow().flight_vmadd(), u16::from_le_bytes([reg(5),reg(6)]))
+            })
+        } else { None };
         let mut dma = std::mem::take(&mut self.dma);
         // `start_dma` advances the system live via `dma_tick` (which increments
         // `self.ticks` one clock at a time), so the returned tick total must not be
@@ -957,6 +967,11 @@ impl SnesSystemBus {
         let (_consumed_ticks, dma_open_bus) =
             dma.start_dma(mdmaen, self, self.mdr.get(), base_clock, self.cpu_speed);
 
+        if let Some((base,src,dst,count))=flight_dma {
+            let completed = dma.read_register(base+5)==Some(0) && dma.read_register(base+6)==Some(0)
+                && self.ppu.borrow().flight_vmadd()==dst.wrapping_add(count/2);
+            if let Some(gsu)=&mut self.gsu {gsu.get_mut().flight_upload(src,dst,if completed{count}else{0});}
+        }
         self.mdr.set(dma_open_bus);
         self.dma = dma;
     }
@@ -1110,6 +1125,30 @@ impl SnesSystemBus {
     }
 
     /// Snapshot the PPU's visible framebuffer as packed RGB888.
+    pub(crate) fn set_reframe_trace(&mut self, enabled: bool, per_pixel: bool, scenery: bool) {
+        if let Some(g)=&mut self.gsu {g.get_mut().set_flight(false);}
+        self.ppu.borrow_mut().set_reframe_trace(enabled, per_pixel, scenery);
+    }
+
+    pub(crate) fn set_country(&mut self) {
+        self.ppu.borrow_mut().set_country_trace();
+    }
+    pub(crate) fn set_flight(&mut self){
+        if let Some(g)=&mut self.gsu{g.get_mut().set_flight(true);}
+        self.ppu.borrow_mut().set_flight_trace();
+    }
+    pub(crate) fn flight_data(&mut self,page:usize)->Option<(&crate::snes::gsu::FlightPage,[u16;16])>{
+        let palette=self.ppu.borrow().flight_palette();
+        Some((self.gsu.as_mut()?.get_mut().flight_page(page)?,palette))
+    }
+    pub(crate) fn enable_reframe_full_scene(&mut self, routines: bool) {
+        self.ppu.borrow_mut().enable_reframe_full_scene(routines);
+    }
+
+    pub(crate) fn take_reframe_trace(&mut self) -> Option<crate::snes::ppu::ObjTraceFrame> {
+        self.ppu.borrow_mut().take_reframe_trace()
+    }
+
     pub fn ppu_screen_snapshot(&self) -> Vec<u8> {
         self.ppu.borrow().screen_snapshot_rgb()
     }

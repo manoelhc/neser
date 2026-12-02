@@ -46,10 +46,19 @@ impl Ppu {
         let base_x = self.framebuffer_x(x);
         let stride = self.framebuffer_stride();
         let base = row * stride + base_x;
+        if let Some(work) = &self.reframe_work {
+            if work.scenery {
+                work.scene_sub_safe.set(false);
+                work.letter_cell.set(0);
+            }
+        }
         let (main, sub) = self.resolve_pixel_pair(x as u16, y as u16);
         self.line_main[x] = main;
         self.line_sub[x] = sub;
         if self.use_high_res_output {
+            if self.reframe_work.is_some() {
+                self.capture_reframe_dot(x, y, main.source, main.color, false, 0, false);
+            }
             let (even, odd) = if self.hires_output_enabled() {
                 // The sub screen supplies the even (left) half-pixel and the main screen
                 // the odd (right) one, for both true hires (modes 5/6) and pseudo-hires
@@ -73,7 +82,18 @@ impl Ppu {
             // The finalized main pixel is the odd half in both branches.
             self.line_main_final[x] = odd;
         } else {
-            let out = self.compose_pixels(x as u16, y as u16, main, sub);
+            let out = if self.reframe_work.is_some() {
+                let (out, unclipped, transfer) =
+                    self.compose_pixels_with_gate(x as u16, y as u16, main, sub);
+                let uses_opaque_sub = transfer & (1 << 17) != 0
+                    && self.cgwsel & 2 != 0
+                    && sub.source != super::background::PixelSource::Backdrop;
+                self.capture_reframe_dot(x, y, main.source, main.color, unclipped,
+                    transfer & 0x1ffff, uses_opaque_sub);
+                out
+            } else {
+                self.compose_pixels(x as u16, y as u16, main, sub)
+            };
             self.line_main_final[x] = out;
             self.put_pixel(base, out);
         }

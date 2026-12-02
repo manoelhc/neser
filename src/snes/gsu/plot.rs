@@ -133,6 +133,9 @@ impl Gsu {
         if por & POR_PLOT_COLOR_0 == 0 && Self::is_transparent(self.state.colr, bpp, por) {
             return;
         }
+        if let Some(f)=&mut self.flight{
+            f.plot(&self.state.r,self.state.pbr,self.state.colr,por,self.state.scbr,self.state.scmr);
+        }
         let mut color = self.state.colr;
         if por & POR_DITHER != 0 && bpp != 8 {
             // fullsnes: "if (r1.bit0 XOR r2.bit0)=1 then COLOR/10h is used".

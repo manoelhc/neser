@@ -15,6 +15,10 @@ use crate::trace_ppu;
 impl Ppu {
     /// Write a PPU register by its 16-bit address offset.
     pub fn write_register(&mut self, addr: u16, value: u8) {
+        if matches!(addr, 0x210d..=0x2114) {
+            self.note_reframe_scene_scroll();
+        }
+
         let trace = ppu_trace_level() >= 3 && trace_clock_in_window(self.total_master_clocks);
         if trace {
             trace_ppu!(3; "write {:04X}={:02X} y={} x={} inidisp={:02X} mode={} tm={:02X} ts={:02X} nmi={} vblank={} irq={} frame={} clk={} lc={}",
@@ -261,6 +265,7 @@ impl Ppu {
                 if self.vram_cpu_access_allowed() {
                     let index = self.vram_index();
                     self.vram[index] = value;
+                    self.note_reframe_video_memory_write();
                 }
                 if !self.vram_increment_after_high {
                     self.increment_vram_address();
@@ -270,6 +275,7 @@ impl Ppu {
                 if self.vram_cpu_access_allowed() {
                     let index = self.vram_index() | 1;
                     self.vram[index] = value;
+                    self.note_reframe_video_memory_write();
                 }
                 if self.vram_increment_after_high {
                     self.increment_vram_address();
@@ -296,6 +302,7 @@ impl Ppu {
                     };
                     self.cgram[commit - 1] = self.cgram_latch;
                     self.cgram[commit] = value & 0x7F;
+                    self.note_reframe_video_memory_write();
                 }
                 self.increment_cgram_address();
             }
@@ -322,6 +329,7 @@ impl Ppu {
             // approximate with the CPU-facing address, which reproduces the essential
             // behavior: the low table is protected and the high table gets corrupted.
             0x2104 => {
+                self.note_reframe_oam_write();
                 let addr = (self.oam_address as usize) & 0x03FF;
                 if self.oam_rendering_active() {
                     let redirected = Self::oam_render_cursor_index(addr);

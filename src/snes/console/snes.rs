@@ -156,6 +156,53 @@ impl Snes {
     }
 
     /// Returns the file path where save-state data should be stored.
+    /// Enable a read-only trace of visible Mode 0/1 OBJ output after loading a ROM.
+    pub fn set_reframe_trace(&mut self, enabled: bool) {
+        if let Some(cpu) = self.cpu.as_mut() {
+            cpu.bus_mut().set_reframe_trace(enabled, false, false);
+        }
+    }
+
+    /// Observe actual unmodified OBJ dots even in a frame that configures effects.
+    pub fn set_reframe_pixel_trace(&mut self, enabled: bool) {
+        if let Some(cpu) = self.cpu.as_mut() {
+            cpu.bus_mut().set_reframe_trace(enabled, true, false);
+        }
+    }
+
+    pub fn set_reframe_layers(&mut self, sprites: bool, scenery: bool) {
+        if let Some(cpu) = self.cpu.as_mut() {
+            cpu.bus_mut().set_reframe_trace(sprites, true, scenery);
+        }
+    }
+
+    pub fn set_reframe_country(&mut self) {
+        if let Some(cpu) = self.cpu.as_mut() {
+            cpu.bus_mut().set_country();
+        }
+    }
+    pub fn set_reframe_flight(&mut self){if let Some(cpu)=self.cpu.as_mut(){cpu.bus_mut().set_flight();}}
+    pub fn reframe_flight_data(&mut self,page:usize)->Option<(&crate::snes::gsu::FlightPage,[u16;16])>{
+        self.cpu.as_mut()?.bus_mut().flight_data(page)
+    }
+    pub fn set_reframe_gameplay(&mut self, routines: bool) {
+        if let Some(cpu) = self.cpu.as_mut() {
+            cpu.bus_mut().set_reframe_trace(true, true, true);
+            cpu.bus_mut().enable_reframe_full_scene(routines);
+        }
+    }
+
+    /// A passive WRAM observation at a frame boundary.
+    pub fn reframe_wram_byte(&self, offset: u16) -> Option<u8> {
+        use crate::snes::bus::SnesBus as _;
+        self.cpu.as_ref().map(|cpu| cpu.bus().read_for_debugger(0x7e0000 | u32::from(offset)))
+    }
+
+    /// Take the latest complete trace, if supported and not already consumed.
+    pub fn take_reframe_trace(&mut self) -> Option<crate::snes::ppu::ObjTraceFrame> {
+        self.cpu.as_mut()?.bus_mut().take_reframe_trace()
+    }
+
     pub fn state_path(&self) -> Option<PathBuf> {
         self.rom_path.as_ref().map(|path| {
             let mut state_path = path.clone();

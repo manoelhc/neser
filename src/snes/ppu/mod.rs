@@ -17,6 +17,9 @@ mod irq;
 mod mode7;
 mod mosaic;
 mod registers;
+mod reframe_trace;
+pub use reframe_trace::{ObjChrRow, ObjProvenance, ObjTraceFrame, ObjTracePixel};
+use reframe_trace::ObjTraceWork;
 mod save_state;
 mod sprites;
 mod timing;
@@ -409,6 +412,8 @@ pub struct Ppu {
     /// them desynchronizes frame numbering from Mesen2's per-vblank count
     /// (issue #2990).
     pending_completed_frames: u32,
+    reframe_work: Option<ObjTraceWork>,
+    reframe_done: Option<ObjTraceFrame>,
     /// One-shot flag set on the first VBlank scanline's auto-joypad strobe clock (see
     /// `Ppu::auto_joypad_strobe_clock`), signalling the bus to start an auto-joypad read.
     auto_joypad_latch: bool,
@@ -600,6 +605,8 @@ impl Ppu {
             line_main_final: [0; SCREEN_WIDTH],
             pixel_inidisp: vec![0; SCREEN_WIDTH_MAX * SCREEN_HEIGHT_MAX],
             pending_completed_frames: 0,
+            reframe_work: None,
+            reframe_done: None,
             auto_joypad_latch: false,
             bg_mode: 0,
             bg3_priority: false,

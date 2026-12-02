@@ -206,7 +206,10 @@ impl GsuState {
 }
 
 /// The Super FX chip.
+mod reframe_flight;
+pub use reframe_flight::FlightPage;
 pub struct Gsu {
+    flight:Option<Box<reframe_flight::FlightObserver>>,
     state: GsuState,
     rom: Rc<Vec<u8>>,
     ram: Rc<RefCell<Vec<u8>>>,
@@ -222,6 +225,7 @@ impl Gsu {
     /// the cartridge's save RAM).
     pub fn new(rom: Rc<Vec<u8>>, ram: Rc<RefCell<Vec<u8>>>) -> Self {
         Self {
+            flight:None,
             state: GsuState::power_on(),
             version: GsuVersion::for_rom_size(rom.len()),
             rom,
@@ -230,16 +234,27 @@ impl Gsu {
         }
     }
 
+    pub(crate) fn flight_enabled(&self)->bool{self.flight.is_some()}
+    pub(crate) fn set_flight(&mut self,on:bool){
+        if self.flight.is_some()!=on{self.flight=on.then(Default::default);}
+    }
+    pub(crate) fn flight_upload(&mut self,src:u32,dst:u16,count:u16){
+        if let Some(f)=&mut self.flight{f.upload(src,dst,count);}
+    }
+    pub(crate) fn flight_page(&self,page:usize)->Option<&FlightPage>{self.flight.as_ref()?.page(page)}
     /// The cartridge /RESET line (fullsnes "SNES Pinouts GSU Chips"): the GSU returns to its
     /// power-on state, stopped, with both buses given back to the S-CPU. The code cache is
     /// cleared rather than left with stale lines. Game Pak RAM is not touched.
     pub fn reset(&mut self) {
+        if let Some(f)=&mut self.flight{**f=Default::default();}
+
         self.state = GsuState::power_on();
     }
 
     pub fn capture_state(&self) -> GsuState {
         // Every field is named, so a new one fails to build until it is saved or marked transient.
         let Self {
+            flight:_,
             state,
             rom: _,         // transient: the cartridge ROM
             ram: _,         // saved by the bus as the cartridge SRAM
@@ -252,6 +267,7 @@ impl Gsu {
     /// Restores a captured state. A code cache of the wrong size (a hand-edited or corrupt
     /// state) is resized rather than trusted, since every fetch indexes it.
     pub fn restore_state(&mut self, state: &GsuState) {
+        if let Some(f)=&mut self.flight{**f=Default::default();}
         self.state = state.clone();
         self.state.code_cache.resize(CODE_CACHE_SIZE, 0);
     }

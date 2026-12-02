@@ -224,6 +224,7 @@ impl Ppu {
                 if !self.forced_blank_enabled() {
                     self.reload_oam_address();
                 }
+                self.finish_reframe_trace();
                 self.pending_completed_frames = self.pending_completed_frames.saturating_add(1);
                 trace_ppu!(1; "vblank enter y={} x={} inidisp={:02X} mode={} tm={:02X} ts={:02X}",
                     self.position.scanline,
